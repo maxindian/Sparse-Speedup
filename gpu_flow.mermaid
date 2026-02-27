@@ -1,0 +1,55 @@
+graph TB
+    %% Styles
+    classDef memory fill:#e1f5fe,stroke:#01579b,stroke-width:2px;
+    classDef sram fill:#fff9c4,stroke:#fbc02d,stroke-width:2px;
+    classDef core fill:#ffebee,stroke:#c62828,stroke-width:2px;
+    classDef process fill:#e8f5e9,stroke:#2e7d32,stroke-width:2px,stroke-dasharray: 5 5;
+
+    subgraph GPU_HBM ["Global Memory"]
+        W_vals["Sparse Weights Values\n(B, MB, nnz, BM, BK)"]:::memory
+        W_idx["Col Indices\n(B, MB, nnz)"]:::memory
+        X_in["Input Activation X\n(B, K, N)"]:::memory
+        Y_out["Output Y\n(B, M, N)"]:::memory
+    end
+
+    subgraph SM ["Streaming Multiprocessor"]
+        
+        subgraph SRAM ["L1 Shared Memory"]
+            tile_w["Tile W Sparse Block\n(BM, BK)"]:::sram
+            tile_x["Tile X Dense Slice\n(BK, BN)"]:::sram
+            acc["Accumulator\n(BM, BN) fp32"]:::sram
+        end
+        
+        subgraph Tensor_Core ["Tensor Core Unit"]
+            mma["MMA Matrix Multiply-Accumulate\nfp16/bf16 -> fp32"]:::core
+        end
+        
+        %% Process Nodes
+        Load_Idx["1. Load Indices"]:::process
+        Loop_K["2. Loop over Non-Zero Blocks"]:::process
+        Store_Y["3. Store Result"]:::process
+
+        %% Logic Flow
+        Load_Idx -->|Fetch valid K-blocks| W_idx
+        
+        Loop_K -->|Load W ptr| W_vals
+        Loop_K -->|Load X ptr| X_in
+        
+        W_vals -->|DMA Load| tile_w
+        X_in -->|DMA Load| tile_x
+        
+        tile_w --> mma
+        tile_x --> mma
+        mma -->|Accumulate| acc
+        
+        acc -->|Next Block| Loop_K
+        Loop_K -->|Finished Row| Store_Y
+        Store_Y -->|Write Back| Y_out
+    end
+
+    %% Cross-graph links
+    W_idx -.-> Loop_K
+    
+    %% Notes
+    note1["Key Optimization: Skips zero blocks entirely\nOnly loads valid (BM, BK) pairs"]
+    note1 -.- Loop_K
